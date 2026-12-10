@@ -21,4 +21,8 @@ ENV MCP_TRANSPORT=streamable-http \
     MCP_PORT=8001
 EXPOSE 8001
 
+# TCP check: the MCP endpoint needs an MCP handshake, so a plain GET is not meaningful.
+HEALTHCHECK --interval=10s --timeout=3s --retries=5 \
+  CMD python -c "import socket; socket.create_connection(('localhost', 8001), 2).close()"
+
 CMD ["python", "-m", "mcp_server.server"]
