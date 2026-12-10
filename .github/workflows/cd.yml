@@ -1,0 +1,170 @@
+name: CD
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      deploy:
+        description: "Apply Terraform and deploy to Azure"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cd-main
+  cancel-in-progress: false
+
+env:
+  REGISTRY: ghcr.io
+  IMAGE_PREFIX: ghcr.io/${{ github.repository_owner }}
+  TF_DIR: infra/terraform
+
+jobs:
+  publish:
+    name: Publish image (${{ matrix.image.name }})
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      matrix:
+        image:
+          - { name: tasks-api, file: Dockerfile }
+          - { name: tasks-mcp, file: mcp_server/Dockerfile }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ env.IMAGE_PREFIX }}/${{ matrix.image.name }}
+          tags: |
+            type=sha,format=long,prefix=
+            type=raw,value=latest
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ${{ matrix.image.file }}
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha,scope=${{ matrix.image.name }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.image.name }}
+
+  # Runs only once Azure is wired up (repository variable AZURE_CLIENT_ID set).
+  plan:
+    name: Terraform plan (Azure)
+    needs: publish
+    if: vars.AZURE_CLIENT_ID != ''
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write # OIDC to Azure, no stored client secret
+    env:
+      ARM_USE_OIDC: "true"
+      ARM_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
+      ARM_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+      ARM_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      TF_VAR_ssh_public_key: ${{ vars.SSH_PUBLIC_KEY }}
+    defaults:
+      run:
+        working-directory: ${{ env.TF_DIR }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+      - name: terraform init (remote state)
+        run: >-
+          terraform init -input=false
+          -backend-config="resource_group_name=${{ vars.TFSTATE_RG }}"
+          -backend-config="storage_account_name=${{ vars.TFSTATE_SA }}"
+          -backend-config="container_name=tfstate"
+          -backend-config="key=tasksdemo-dev.tfstate"
+          -backend-config="use_azuread_auth=true"
+      - name: terraform plan
+        run: terraform plan -input=false -out=tfplan -no-color | tee plan.txt
+      - name: Plan summary
+        run: |
+          {
+            echo '### Terraform plan'
+            echo '```'
+            tail -n 40 plan.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tfplan
+          path: ${{ env.TF_DIR }}/tfplan
+          retention-days: 1
+
+  deploy:
+    name: Apply and deploy
+    needs: plan
+    if: github.event_name == 'workflow_dispatch' && inputs.deploy
+    runs-on: ubuntu-latest
+    environment: production # add required reviewers on this environment for a manual gate
+    permissions:
+      contents: read
+      id-token: write
+      packages: read
+    env:
+      ARM_USE_OIDC: "true"
+      ARM_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
+      ARM_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+      ARM_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      TF_VAR_ssh_public_key: ${{ vars.SSH_PUBLIC_KEY }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_wrapper: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: tfplan
+          path: ${{ env.TF_DIR }}
+      - name: terraform apply
+        working-directory: ${{ env.TF_DIR }}
+        run: |
+          terraform init -input=false \
+            -backend-config="resource_group_name=${{ vars.TFSTATE_RG }}" \
+            -backend-config="storage_account_name=${{ vars.TFSTATE_SA }}" \
+            -backend-config="container_name=tfstate" \
+            -backend-config="key=tasksdemo-dev.tfstate" \
+            -backend-config="use_azuread_auth=true"
+          terraform apply -input=false tfplan
+      - name: Build Ansible inventory
+        run: scripts/tf-inventory.sh > infra/ansible/inventory.ini
+      - name: Set up SSH key
+        run: |
+          install -m 700 -d ~/.ssh
+          echo "${{ secrets.SSH_PRIVATE_KEY }}" > ~/.ssh/id_ed25519
+          chmod 600 ~/.ssh/id_ed25519
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install ansible
+      - name: Wait for SSH
+        run: |
+          IP=$(terraform -chdir=${{ env.TF_DIR }} output -raw public_ip)
+          for i in $(seq 1 30); do nc -z -w 3 "$IP" 22 && exit 0; sleep 5; done; exit 1
+      - name: Ansible deploy
+        working-directory: infra/ansible
+        run: >-
+          ansible-playbook site.yml
+          -e app_image_registry=${{ env.IMAGE_PREFIX }}
+          -e app_image_tag=${{ github.sha }}
+          -e app_registry_username=${{ github.actor }}
+          -e app_registry_password=${{ secrets.GITHUB_TOKEN }}
+          -e app_postgres_password=${{ secrets.POSTGRES_PASSWORD }}
+      - name: Smoke test
+        run: |
+          URL=$(terraform -chdir=${{ env.TF_DIR }} output -raw api_url)
+          curl -fsS --retry 10 --retry-delay 3 --retry-all-errors "$URL"
+          echo "Deployed: $URL" >> "$GITHUB_STEP_SUMMARY"
