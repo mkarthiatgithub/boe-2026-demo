@@ -5,3 +5,14 @@ __pycache__/
 .ruff_cache/
 *.db
 .env
+
+# Terraform
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan
+tfplan
+terraform.tfvars
+backend.hcl
+# Ansible
+infra/ansible/inventory.ini
