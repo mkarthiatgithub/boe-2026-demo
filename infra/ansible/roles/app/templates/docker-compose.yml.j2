@@ -1,0 +1,43 @@
+# Managed by Ansible - edits on the server will be overwritten.
+name: tasksdemo
+
+services:
+  db:
+    image: {{ app_postgres_image }}
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: {{ app_postgres_db }}
+      POSTGRES_USER: {{ app_postgres_user }}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+    volumes:
+      - db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U {{ app_postgres_user }} -d {{ app_postgres_db }}"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  api:
+    image: {{ app_api_image }}
+    restart: unless-stopped
+    environment:
+      DATABASE_URL: postgresql+psycopg://{{ app_postgres_user }}:${POSTGRES_PASSWORD}@db:5432/{{ app_postgres_db }}
+    ports:
+      - "8000:8000"
+    depends_on:
+      db:
+        condition: service_healthy
+
+  mcp:
+    image: {{ app_mcp_image }}
+    restart: unless-stopped
+    environment:
+      TASKS_API_URL: http://api:8000
+    ports:
+      - "8001:8001"
+    depends_on:
+      api:
+        condition: service_healthy
+
+volumes:
+  db-data:

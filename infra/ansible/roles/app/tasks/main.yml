@@ -1,0 +1,45 @@
+---
+- name: Create app directory
+  ansible.builtin.file:
+    path: "{{ app_dir }}"
+    state: directory
+    mode: "0755"
+
+- name: Write .env with secrets
+  ansible.builtin.template:
+    src: env.j2
+    dest: "{{ app_dir }}/.env"
+    mode: "0600"
+  no_log: true
+  notify: Restart stack
+
+- name: Write docker-compose.yml
+  ansible.builtin.template:
+    src: docker-compose.yml.j2
+    dest: "{{ app_dir }}/docker-compose.yml"
+    mode: "0644"
+  notify: Restart stack
+
+- name: Log in to the container registry
+  community.docker.docker_login:
+    registry_url: ghcr.io
+    username: "{{ app_registry_username }}"
+    password: "{{ app_registry_password }}"
+  no_log: true
+  when: app_registry_password | length > 0
+
+- name: Pull images and start the stack
+  community.docker.docker_compose_v2:
+    project_src: "{{ app_dir }}"
+    pull: always
+    state: present
+  register: app_compose_result
+
+- name: Wait for the API health check
+  ansible.builtin.uri:
+    url: http://127.0.0.1:8000/health
+    status_code: 200
+  register: app_health
+  retries: 20
+  delay: 3
+  until: app_health.status == 200
