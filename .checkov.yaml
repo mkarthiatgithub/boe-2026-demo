@@ -1,0 +1,10 @@
+# Checkov config for CI. Skips are deliberate and documented.
+framework:
+  - terraform
+  - dockerfile
+  - github_actions
+compact: true
+skip-check:
+  # The single workflow_dispatch input is a boolean "deploy" switch; it does not
+  # change what gets built.
+  - CKV_GHA_7

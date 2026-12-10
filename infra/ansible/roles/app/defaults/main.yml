@@ -1,0 +1,15 @@
+---
+app_dir: /opt/tasksdemo
+# Images are built and pushed to GHCR by the CD workflow.
+app_image_registry: ghcr.io/CHANGE_ME
+app_image_tag: latest
+app_api_image: "{{ app_image_registry }}/tasks-api:{{ app_image_tag }}"
+app_mcp_image: "{{ app_image_registry }}/tasks-mcp:{{ app_image_tag }}"
+app_postgres_image: postgres:17-alpine
+app_postgres_db: tasks
+app_postgres_user: tasks
+# Override from CI with an Ansible Vault value or -e from a secret.
+app_postgres_password: change-me
+# Only needed when the GHCR packages are private.
+app_registry_username: ""
+app_registry_password: ""

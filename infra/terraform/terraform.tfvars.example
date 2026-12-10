@@ -1,0 +1,6 @@
+# Copy to terraform.tfvars and edit. terraform.tfvars is git-ignored.
+project          = "tasksdemo"
+environment      = "dev"
+location         = "westeurope"
+ssh_public_key   = "ssh-ed25519 AAAA... you@laptop"
+ssh_allowed_cidr = "203.0.113.10/32"

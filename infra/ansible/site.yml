@@ -1,0 +1,7 @@
+---
+- name: Configure the app VM and deploy the Compose stack
+  hosts: app
+  become: true
+  roles:
+    - role: docker
+    - role: app
